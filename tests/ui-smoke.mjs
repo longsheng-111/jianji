@@ -11,9 +11,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const base = path.join(root, '.test-data');
 const dataDir = path.join(base, 'smoke');
 const demoDir = path.join(base, 'smoke-demo');
+const balanceDir = path.join(base, 'smoke-balance');
 const exportDir = path.join(base, 'smoke-exports');
-for (const dir of [dataDir, demoDir, exportDir]) fs.rmSync(dir, { recursive: true, force: true });
-for (const dir of [dataDir, demoDir, exportDir]) fs.mkdirSync(dir, { recursive: true });
+for (const dir of [dataDir, demoDir, balanceDir, exportDir]) fs.rmSync(dir, { recursive: true, force: true });
+for (const dir of [dataDir, demoDir, balanceDir, exportDir]) fs.mkdirSync(dir, { recursive: true });
 
 const now = new Date();
 const TODAY = M.todayKey(now);
@@ -92,7 +93,7 @@ async function expectModalNotRecreated(page, label) {
   assert.equal(state.sameInstance, true, `${label}：应保持同一个弹窗 DOM`);
 }
 
-async function addExpense(page, { amount, category, note, account }) {
+async function addExpense(page, { amount, category, note, account, date }) {
   await page.locator('[data-action="open-entry"]').first().click();
   await page.locator('.entry-modal').waitFor({ state: 'visible' });
   await page.locator('#entry-amount').fill(amount);
@@ -100,6 +101,7 @@ async function addExpense(page, { amount, category, note, account }) {
     await page.locator(`[data-action="entry-category"][data-id="${category}"]`).click();
   }
   if (account) await page.locator('#entry-account').selectOption(account);
+  if (date) await page.locator('#entry-date').fill(date);
   if (note !== undefined) await page.locator('#entry-note').fill(note);
   await page.locator('#entry-form button[type="submit"]').click();
   await page.locator('.entry-modal').waitFor({ state: 'detached' });
@@ -629,7 +631,19 @@ if (!process.exitCode) {
     assert.ok(hero.includes(M.formatMoney(curSummary.income)));
     assert.ok((await page.locator('.recent-list .tx-row').count()) === 5);
     assert.ok((await page.locator('.budget-glance .ring-value').count()) === 1);
-    step('载入示例账本：预算、收支、环形图与最近记录均按示例数据生成');
+    const demoBalance = M.balanceStatus(demo);
+    assert.equal(demoBalance.calibrated, true);
+    assert.equal(demoBalance.anchor.demo, true);
+    assert.ok(demoBalance.current < demoBalance.base && demoBalance.expenseSince > 0);
+    assert.ok((await text(page, '.hero-metric-balance')).includes(M.formatSignedYuan(demoBalance.current)));
+    await page.locator('[data-action="nav"][data-page="balance"]').first().click();
+    await page.locator('.balance-equation').waitFor({ state: 'visible' });
+    const demoBalancePage = await text(page, '.balance-hero');
+    assert.ok(demoBalancePage.includes(M.formatSignedYuan(demoBalance.base)));
+    assert.ok(demoBalancePage.includes(M.formatSignedYuan(demoBalance.current)));
+    assert.equal(await page.locator('.balance-tx-card .tx-row').count(), Math.min(8, demoBalance.affecting.length));
+    assert.match(await text(page, '.balance-tip'), /不会影响当前余额/);
+    step('载入示例账本：预算、收支、环形图与最近记录正确，示例当前余额按校准公式自动计算');
 
     await page.locator('[data-action="nav"][data-page="stats"]').first().click();
     await page.locator('.stats-grid').waitFor({ state: 'visible' });
@@ -685,17 +699,229 @@ if (!process.exitCode) {
     demo = await waitState(demoDir, s => s.transactions.length === 0 && s.isDemo === false, '清空示例数据');
     assert.equal(demo.categories.length, 16);
     assert.equal(demo.settings.monthlyBudget, M.DEFAULT_SAMPLE_BUDGET);
+    assert.equal(demo.balance, null);
     assert.ok(demo.categories.find(c => c.id === 'food').budget > 0);
     assert.equal(await page.locator('.demo-banner').count(), 0);
     assert.match(await text(page, '.recent-card'), /这个月还没有记账/);
     assert.match(await text(page, '.hero-card'), /0\.00/);
-    step('清空示例：演示流水移除，预算与分类设置保留，回到干净的空白账本');
+    assert.match(await text(page, '.hero-metric-balance'), /当前余额.*点击校准/);
+    step('清空示例：演示流水与示例余额起点移除，预算与分类设置保留，回到干净的空白账本');
 
     assert.deepEqual(pageErrors, [], `渲染进程不应出现错误：${pageErrors.join('; ')}`);
     step('示例账本流程同样未出现页面错误或控制台错误');
   } catch (error) {
     try { await page.screenshot({ path: path.join(base, 'smoke-demo-failure.png') }); } catch { /* ignore */ }
     console.error('\n!!! 示例账本测试失败：', error);
+    await app.close().catch(() => {});
+    process.exitCode = 1;
+    process.exit();
+  }
+  await app.close();
+}
+
+// ====================================================================
+// 第三段：余额校准 → 后续收支自动增减 → 旧账不影响余额 → 重新校准 → 持久化
+// ====================================================================
+console.log('\n【三】余额校准 → 新收支自动增减 → 补记旧账不影响 → 重新校准 → 持久化');
+if (!process.exitCode) {
+  pageErrors.length = 0;
+  appInstance = await launch(balanceDir);
+  app = appInstance.app; page = appInstance.page;
+  try {
+    await page.locator('[data-action="onboard-start"]').click();
+    await page.locator('.sidebar').waitFor({ state: 'visible' });
+    let s = await waitState(balanceDir, st => st.onboarded === true, '空白账本');
+    assert.equal(s.balance, null);
+    assert.equal(s.schemaVersion, 2);
+    assert.match(await text(page, '.hero-metric-balance'), /当前余额.*点击校准/);
+    step('升级后旧格式/空白账本兼容：当前余额显示「点击校准」，不会自动改动历史数据');
+
+    // 校准前已有的两笔历史记录：一笔今天、一笔更早日期
+    await addExpense(page, { amount: '30', category: 'food', note: '校准前的午餐' });
+    const priorDay = M.dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 10));
+    await addExpense(page, { amount: '88', category: 'shopping', note: '校准前的旧账', date: priorDay });
+    s = await waitState(balanceDir, st => st.transactions.length === 2, '校准前记录');
+    assert.equal(s.balance, null);
+    const priorIds = s.transactions.map(t => t.id);
+    await page.locator('[data-action="nav"][data-page="balance"]').first().click();
+    await page.locator('.balance-hero.is-empty').waitFor({ state: 'visible' });
+    assert.match(await text(page, '.balance-hero'), /旧账再多，也能从现在重新对清/);
+    assert.equal(await page.locator('.balance-guide').count(), 3);
+    assert.match(await text(page, '.balance-guide-grid'), /输入实际余额.*新收支自动增减.*历史账目原样保留/);
+    step('余额页未校准时展示清晰的空状态和三步说明，旧记录保持不变');
+
+    // 余额弹窗：校验、输入清洗、实时预览、确认校准
+    await page.locator('.balance-hero [data-action="open-balance-modal"]').click();
+    await page.locator('.modal-balance').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#balance-modal-title').innerText(), '校准当前余额');
+    assert.match(await text(page, '.balance-modal-note'), /不会删改任何历史流水.*支出统计、预算和月度结余/);
+    await page.locator('#balance-form button[type="submit"]').click();
+    assert.match(await text(page, '#balance-error'), /请输入有效的余额金额/);
+    assert.equal(await page.locator('#balance-amount-input').evaluate(el => el.classList.contains('has-error')), true);
+    await page.locator('#balance-amount-input').fill('abc');
+    assert.equal(await page.locator('#balance-amount-input').inputValue(), '');
+    assert.equal(await page.locator('#balance-amount-input').evaluate(el => el.classList.contains('has-error')), false);
+    assert.match(await text(page, '#balance-preview-amount'), /—/);
+    await page.locator('#balance-amount-input').fill('-');
+    assert.equal(await page.locator('#balance-amount-input').inputValue(), '-');
+    assert.equal(await text(page, '#balance-preview-amount'), '—');
+    await page.locator('#balance-form button[type="submit"]').click();
+    assert.match(await text(page, '#balance-error'), /请输入有效的余额金额/);
+    await page.locator('#balance-amount-input').fill('12,800.50');
+    assert.equal(await page.locator('#balance-amount-input').inputValue(), '12800.50');
+    assert.equal(await text(page, '#balance-preview-amount'), '¥12,800.50');
+    assert.equal(await text(page, '#balance-error'), '');
+    await page.locator('#balance-form button[type="submit"]').click();
+    await page.locator('.modal-balance').waitFor({ state: 'detached' });
+    s = await waitState(balanceDir, st => st.balance?.amountCents === 1280050, '校准余额保存');
+    assert.equal(s.balance.date, TODAY);
+    assert.equal(s.balance.demo, undefined);
+    assert.ok(!Number.isNaN(Date.parse(s.balance.createdAt)));
+    assert.equal(s.transactions.length, 2);
+    assert.deepEqual(s.transactions.map(t => t.id).sort(), [...priorIds].sort());
+    assert.match(await text(page, '.toast'), /当前余额已校准为 ¥12,800\.50/);
+    let bal = M.balanceStatus(s);
+    assert.equal(bal.current, 1280050);
+    assert.equal(bal.count, 0);
+    assert.equal(await text(page, '.balance-total'), '¥12,800.50');
+    assert.match(await text(page, '.balance-updated'), /上次校准：.*起点余额 ¥12,800\.50/);
+    assert.match(await text(page, '.balance-term.balance-result'), /当前余额 ¥12,800\.50.*随新收支自动更新/);
+    assert.match(await text(page, '.main'), /校准后还没有新的收支/);
+    assert.equal(await page.locator('.balance-tx-card').count(), 0);
+    step('输入实际余额 12,800.50 完成校准：旧记录不重复计入，当前余额立即对齐');
+
+    // 概览中的当前余额入口
+    await page.locator('[data-action="nav"][data-page="dashboard"]').first().click();
+    assert.equal(await text(page, '.hero-metric-balance strong'), '¥12,800.50');
+    await page.locator('.hero-metric-balance').click();
+    await page.locator('.modal-balance').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#balance-amount-input').inputValue(), '12800.5');
+    await page.keyboard.press('Escape');
+    await page.locator('.modal-balance').waitFor({ state: 'detached' });
+    assert.equal((await waitState(balanceDir, st => st.balance?.amountCents === 1280050)).transactions.length, 2);
+    step('概览卡片直接显示当前余额，点击可打开校准窗口，取消不会改变任何数据');
+
+    // 校准后的支出自动扣减
+    await addExpense(page, { amount: '28.50', category: 'food', note: '校准后的午餐' });
+    s = await waitState(balanceDir, st => st.transactions.length === 3, '校准后支出');
+    bal = M.balanceStatus(s);
+    assert.equal(bal.expenseSince, 2850);
+    assert.equal(bal.incomeSince, 0);
+    assert.equal(bal.current, 1277200);
+    assert.equal(bal.count, 1);
+    assert.equal(await text(page, '.hero-metric-balance strong'), '¥12,772.00');
+    // 校准后的收入自动增加
+    await page.keyboard.press('Control+n');
+    await page.locator('.entry-modal').waitFor({ state: 'visible' });
+    await page.locator('[data-action="entry-type"][data-type="income"]').click();
+    await page.locator('#entry-amount').fill('1000');
+    await page.locator('#entry-note').fill('报销到账');
+    await page.locator('#entry-form button[type="submit"]').click();
+    await page.locator('.entry-modal').waitFor({ state: 'detached' });
+    s = await waitState(balanceDir, st => st.transactions.length === 4, '校准后收入');
+    bal = M.balanceStatus(s);
+    assert.equal(bal.incomeSince, 100000);
+    assert.equal(bal.expenseSince, 2850);
+    assert.equal(bal.current, 1377200);
+    assert.equal(bal.count, 2);
+    assert.equal(await text(page, '.hero-metric-balance strong'), '¥13,772.00');
+    step('校准后新记支出自动扣减、收入自动增加，概览当前余额实时更新');
+
+    // 补记更早日期的旧账不影响已校准余额
+    const yesterday = M.dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+    await addExpense(page, { amount: '99', category: 'shopping', note: '补记昨天的旧账', date: yesterday });
+    s = await waitState(balanceDir, st => st.transactions.length === 5, '补记旧账');
+    const oldTx = s.transactions.find(t => t.note === '补记昨天的旧账');
+    assert.equal(oldTx.date, yesterday);
+    bal = M.balanceStatus(s);
+    assert.equal(bal.current, 1377200);
+    assert.equal(bal.count, 2);
+    assert.equal(bal.affecting.some(t => t.id === oldTx.id), false);
+    assert.equal(await text(page, '.hero-metric-balance strong'), '¥13,772.00');
+    await page.locator('[data-action="nav"][data-page="balance"]').first().click();
+    await page.locator('.balance-equation').waitFor({ state: 'visible' });
+    assert.equal(await text(page, '.balance-total'), '¥13,772.00');
+    assert.equal(await page.locator('.balance-tx-card .tx-row').count(), 2);
+    const balanceMain = await text(page, '.main');
+    assert.ok(balanceMain.includes('校准后的午餐') && balanceMain.includes('报销到账'));
+    assert.ok(!balanceMain.includes('补记昨天的旧账'), '补记旧账不应出现在影响余额的列表里');
+    assert.match((await page.locator('.balance-term').nth(1).innerText()).replace(/\s+/g, ' '), /校准后收入 \+¥1,000\.00 1 笔/);
+    assert.match(await text(page, '.balance-equation'), /校准起点 ¥12,800\.50.*\+¥1,000\.00.*−¥28\.50.*当前余额 ¥13,772\.00/);
+    step('补记更早日期的旧账只进入历史明细，不重复扣减当前余额；公式与变动列表清晰');
+
+    // 编辑一笔影响余额的支出 → 自动重算
+    await page.locator('.balance-tx-card .tx-row').filter({ hasText: '校准后的午餐' }).click();
+    await page.locator('.entry-modal').waitFor({ state: 'visible' });
+    await page.locator('#entry-amount').fill('50.50');
+    await page.locator('#entry-form button[type="submit"]').click();
+    await page.locator('.entry-modal').waitFor({ state: 'detached' });
+    s = await waitState(balanceDir, st => st.transactions.find(t => t.note === '校准后的午餐')?.amountCents === 5050, '修改影响余额的支出');
+    bal = M.balanceStatus(s);
+    assert.equal(bal.expenseSince, 5050);
+    assert.equal(bal.current, 1375000);
+    assert.equal(await text(page, '.balance-total'), '¥13,750.00');
+    assert.match(await text(page, '.balance-tx-card .tx-row:has-text("校准后的午餐")'), /-¥50\.50/);
+    step('修改校准后的支出金额，当前余额按新的支出自动重算');
+
+    // 删除一笔影响余额的收入 → 自动重算
+    await page.locator('.balance-tx-card .tx-row').filter({ hasText: '报销到账' }).click();
+    await page.locator('.entry-modal').waitFor({ state: 'visible' });
+    await page.locator('[data-action="delete-entry"]').click();
+    await confirmDialog(page, true);
+    await page.locator('.entry-modal').waitFor({ state: 'detached' });
+    s = await waitState(balanceDir, st => st.transactions.length === 4 && !st.transactions.some(t => t.note === '报销到账'), '删除影响余额的收入');
+    bal = M.balanceStatus(s);
+    assert.equal(bal.incomeSince, 0);
+    assert.equal(bal.expenseSince, 5050);
+    assert.equal(bal.current, 1275000);
+    assert.equal(bal.count, 1);
+    assert.equal(await text(page, '.balance-total'), '¥12,750.00');
+    assert.equal(await page.locator('.balance-tx-card .tx-row').count(), 1);
+    step('删除校准后的收入后当前余额同步回退，其他旧记录保持不变');
+
+    // 重新校准：验证旧值回填、覆盖起点、之后继续自动增减
+    const firstAnchorTime = s.balance.createdAt;
+    await page.locator('.balance-hero [data-action="open-balance-modal"]').click();
+    await page.locator('.modal-balance').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#balance-amount-input').inputValue(), '12800.5');
+    assert.match(await text(page, '#balance-form .btn-primary'), /确认重新校准/);
+    await page.locator('#balance-amount-input').fill('10000');
+    assert.equal(await text(page, '#balance-preview-amount'), '¥10,000.00');
+    await page.locator('#balance-form button[type="submit"]').click();
+    await page.locator('.modal-balance').waitFor({ state: 'detached' });
+    s = await waitState(balanceDir, st => st.balance?.amountCents === 1000000 && st.balance.createdAt !== firstAnchorTime, '重新校准余额');
+    assert.equal(s.transactions.length, 4);
+    bal = M.balanceStatus(s);
+    assert.equal(bal.current, 1000000);
+    assert.equal(bal.count, 0);
+    assert.equal(await text(page, '.balance-total'), '¥10,000.00');
+    assert.match(await text(page, '.main'), /校准后还没有新的收支/);
+    await addExpense(page, { amount: '20', category: 'food', note: '重新校准后的咖啡' });
+    s = await waitState(balanceDir, st => st.transactions.length === 5 && st.balance.amountCents === 1000000, '重校后记账');
+    bal = M.balanceStatus(s);
+    assert.equal(bal.current, 998000);
+    assert.equal(bal.count, 1);
+    assert.equal(await text(page, '.balance-total'), '¥9,980.00');
+    step('重新校准回填旧值并可覆盖起点：余额变为 10,000.00，之后新支出继续自动扣减');
+
+    // 重启应用，余额校准及后续流水持久化
+    await app.close();
+    appInstance = await launch(balanceDir);
+    app = appInstance.app; page = appInstance.page;
+    await page.locator('.sidebar').waitFor({ state: 'visible' });
+    assert.equal(await text(page, '.hero-metric-balance strong'), '¥9,980.00');
+    await page.locator('[data-action="nav"][data-page="balance"]').first().click();
+    await page.locator('.balance-equation').waitFor({ state: 'visible' });
+    assert.equal(await text(page, '.balance-total'), '¥9,980.00');
+    assert.match(await text(page, '.balance-equation'), /校准起点 ¥10,000\.00.*−¥20\.00.*当前余额 ¥9,980\.00/);
+    assert.equal(await page.locator('.balance-tx-card .tx-row').count(), 1);
+    step('关闭并重新打开应用，余额校准起点、当前余额和校准后的流水全部保留');
+
+    assert.deepEqual(pageErrors, [], `渲染进程不应出现错误：${pageErrors.join('; ')}`);
+    step('余额校准流程未出现页面错误或控制台错误');
+  } catch (error) {
+    try { await page.screenshot({ path: path.join(base, 'smoke-balance-failure.png') }); console.log('\n余额页文本：\n', (await page.locator('body').innerText()).slice(0, 2000)); } catch { /* ignore */ }
+    console.error('\n!!! 余额校准测试失败：', error);
     await app.close().catch(() => {});
     process.exitCode = 1;
     process.exit();

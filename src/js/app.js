@@ -121,6 +121,7 @@ function renderSidebar() {
   const bi = M.budgetInfo(state, month, now);
   const navItems = [
     { id: 'dashboard', label: '概览', icon: 'grid' },
+    { id: 'balance', label: '余额', icon: 'wallet' },
     { id: 'records', label: '明细', icon: 'list' },
     { id: 'stats', label: '统计', icon: 'chartPie' },
     { id: 'budget', label: '预算', icon: 'target' }
@@ -155,6 +156,7 @@ function renderSidebar() {
 
 function renderCurrentView() {
   switch (ui.page) {
+    case 'balance': return renderBalance();
     case 'records': return renderRecords();
     case 'stats': return renderStats();
     case 'budget': return renderBudget();
@@ -287,7 +289,7 @@ function legendRowsHTML(rows, total, limit = null) {
   </div>`).join('');
 }
 
-function txRowHTML(t, { compact = false } = {}) {
+function txRowHTML(t, { compact = false, showDate = false } = {}) {
   const cat = M.categoryById(state, t.categoryId);
   const acc = M.accountById(state, t.accountId);
   if (!cat) return '';
@@ -295,7 +297,9 @@ function txRowHTML(t, { compact = false } = {}) {
   const amountClass = t.type === 'expense' ? 'amount-expense' : 'amount-income';
   const meta = compact
     ? `${M.formatDateLabel(t.date)} ${M.formatTime(t.createdAt)}`
-    : `${esc(acc?.name || '未知账户')} · ${M.formatTime(t.createdAt)}`;
+    : showDate
+      ? `${M.formatDateShort(t.date)} ${M.formatTime(t.createdAt)} · ${esc(acc?.name || '未知账户')}`
+      : `${esc(acc?.name || '未知账户')} · ${M.formatTime(t.createdAt)}`;
   return `<div class="tx-row" role="button" tabindex="0" data-action="open-entry" data-id="${attr(t.id)}" aria-label="编辑 ${M.formatDateWithWeekday(t.date)} ${attr(cat.name)} ${M.formatYuan(t.amountCents)}">
     <span class="tx-icon" style="--cat-color:${attr(cat.color)}">${icon(cat.icon, 18)}</span>
     <div class="tx-main">
@@ -323,6 +327,7 @@ function renderDashboard() {
   const current = M.currentMonthKey(now);
   const ms = M.monthSummary(state, month);
   const bi = M.budgetInfo(state, month, now);
+  const bal = M.balanceStatus(state);
   const meta = budgetStatusMeta(bi);
   const elapsed = M.daysElapsedInMonth(month, now);
   const dailyAvg = elapsed > 0 ? Math.round(ms.expense / elapsed) : 0;
@@ -398,6 +403,10 @@ function renderDashboard() {
           <div class="hero-metric"><span>${scope}收入</span><strong>${M.formatYuan(ms.income)}</strong></div>
           <div class="hero-metric"><span>${scope}结余</span><strong>${M.formatSignedYuan(ms.balance)}</strong></div>
           <div class="hero-metric"><span>今日支出</span><strong>${M.formatYuan(today.expense)}</strong></div>
+          <button type="button" class="hero-metric hero-metric-balance ${bal.calibrated ? '' : 'is-uncalibrated'}" data-action="open-balance-modal" title="${bal.calibrated ? `当前余额 ${M.formatSignedYuan(bal.current)}，点击重新校准` : '输入你现在实际可用的余额'}">
+            <span>当前余额 ${icon('edit', 11)}</span>
+            <strong title="${bal.calibrated ? M.formatSignedYuan(bal.current) : '点击校准'}">${bal.calibrated ? M.formatSignedYuan(bal.current) : '点击校准'}</strong>
+          </button>
         </div>
       </section>
       ${budgetCard}
@@ -412,6 +421,107 @@ function renderDashboard() {
         ${recentBody}
       </section>
     </div>`;
+}
+
+// ============================================================
+// 余额
+// ============================================================
+
+function balanceMomentLabel(anchor) {
+  const d = M.parseDateKey(anchor.date);
+  if (!d) return '';
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${M.formatTime(anchor.createdAt)}`;
+}
+
+function renderBalance() {
+  const bal = M.balanceStatus(state);
+
+  if (!bal.calibrated) {
+    return `${pageHead('余额', '以你现在实际的余额为起点，之后的每一笔新收支都会自动增减它')}
+      <section class="card balance-hero is-empty" aria-label="校准当前余额">
+        <span class="balance-empty-art">${icon('wallet', 33)}</span>
+        <div class="balance-empty-copy">
+          <span class="eyebrow">当前余额</span>
+          <h2>旧账再多，也能从现在重新对清</h2>
+          <p>不用逐笔核对历史记录。把你现在实际可用的余额填进来，之后的收入会增加它，支出会减少它；历史流水、支出统计和预算都不会被改动。</p>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="open-balance-modal">${icon('edit', 17)} 输入当前余额</button>
+      </section>
+      <div class="section-title-row"><div><h2 class="section-title">余额校准是怎么工作的</h2><p class="section-sub">只需校准一次，之后自动计算</p></div></div>
+      <div class="balance-guide-grid">
+        <article class="card balance-guide">
+          <span class="guide-step">01</span>
+          <span class="balance-guide-icon tint-wallet">${icon('wallet', 22)}</span>
+          <h3>输入实际余额</h3>
+          <p>把银行卡、微信、支付宝、现金等现在实际可用的余额合计填入，一步建立新的余额起点。</p>
+        </article>
+        <article class="card balance-guide">
+          <span class="guide-step">02</span>
+          <span class="balance-guide-icon tint-income">${icon('trendingUp', 22)}</span>
+          <h3>新收支自动增减</h3>
+          <p>校准后新记的支出会减少当前余额，收入会增加当前余额，不需要再自己手动加减。</p>
+        </article>
+        <article class="card balance-guide">
+          <span class="guide-step">03</span>
+          <span class="balance-guide-icon tint-blue">${icon('shield', 22)}</span>
+          <h3>历史账目原样保留</h3>
+          <p>已有的流水、统计和预算都不会被修改；补记更早日期的旧账，也不会重复扣减已经校准的余额。</p>
+        </article>
+      </div>`;
+  }
+
+  const date = M.parseDateKey(bal.anchor.date);
+  const anchorShort = date ? `${date.getMonth() + 1}月${date.getDate()}日` : bal.anchor.date;
+  const visible = bal.affecting.slice(0, 8);
+  const list = visible.length > 0
+    ? `<div class="card records-card balance-tx-card">
+        <div class="tx-list">${visible.map(t => txRowHTML(t, { showDate: true })).join('')}</div>
+        ${bal.affecting.length > visible.length ? `<div class="balance-list-more">仅显示最近 ${visible.length} 笔，共 ${bal.affecting.length} 笔</div>` : ''}
+      </div>`
+    : `<div class="card"><div class="empty-state compact"><span class="empty-art">${icon('wallet', 29)}</span><h3>校准后还没有新的收支</h3><p>接下来新记的支出会减少当前余额，收入会增加当前余额。</p><button type="button" class="btn btn-primary btn-sm" data-action="open-entry">${icon('plus', 15)} 记一笔</button></div></div>`;
+
+  return `${pageHead('余额', '当前余额 = 上次校准的实际余额 + 校准后的收入 − 校准后的支出')}
+    <section class="card balance-hero ${bal.current < 0 ? 'is-negative' : ''}" aria-label="当前余额">
+      <div class="balance-hero-top">
+        <div>
+          <span class="eyebrow">当前余额</span>
+          <div class="balance-total">${M.formatSignedYuan(bal.current)}</div>
+          <div class="balance-updated">${icon('refresh', 13)} 上次校准：${esc(balanceMomentLabel(bal.anchor))} · 起点余额 ${M.formatSignedYuan(bal.base)}</div>
+        </div>
+        <button type="button" class="btn btn-secondary" data-action="open-balance-modal">${icon('edit', 16)} 重新校准余额</button>
+      </div>
+      <div class="balance-equation" aria-label="余额计算过程">
+        <div class="balance-term">
+          <span>校准起点</span>
+          <strong>${M.formatSignedYuan(bal.base)}</strong>
+          <em>${esc(anchorShort)} 的实际余额</em>
+        </div>
+        <span class="balance-op" aria-hidden="true">+</span>
+        <div class="balance-term">
+          <span>校准后收入</span>
+          <strong class="amount-income">+${M.formatYuan(bal.incomeSince)}</strong>
+          <em>${bal.incomeCount} 笔</em>
+        </div>
+        <span class="balance-op" aria-hidden="true">−</span>
+        <div class="balance-term">
+          <span>校准后支出</span>
+          <strong class="amount-expense">−${M.formatYuan(bal.expenseSince)}</strong>
+          <em>${bal.expenseCount} 笔</em>
+        </div>
+        <span class="balance-op" aria-hidden="true">=</span>
+        <div class="balance-term balance-result">
+          <span>当前余额</span>
+          <strong class="${bal.current < 0 ? 'is-negative' : ''}">${M.formatSignedYuan(bal.current)}</strong>
+          <em>随新收支自动更新</em>
+        </div>
+      </div>
+      <div class="balance-tip">${icon('info', 15)}<span>校准只改变余额的计算起点：校准日之后，以及校准当天在此之后新记的收支会自动计入；补记更早日期的旧账不会影响当前余额。历史流水、统计和预算保持原样。</span></div>
+    </section>
+    <div class="section-title-row">
+      <div><h2 class="section-title">影响当前余额的收支</h2><p class="section-sub">校准后新记入 ${bal.count} 笔 · 收入 +${M.formatYuan(bal.incomeSince)} / 支出 −${M.formatYuan(bal.expenseSince)}</p></div>
+      <button type="button" class="text-btn" data-action="nav" data-page="records">查看全部明细 ${icon('arrowRight', 13)}</button>
+    </div>
+    ${list}`;
 }
 
 // ============================================================
@@ -1191,7 +1301,10 @@ function saveEntry() {
     state.transactions.push({ id: M.makeId('tx'), demo: false, createdAt: iso, ...fields });
   }
   state.meta.updatedAt = iso;
-  if (state.isDemo && !state.transactions.some(t => t.demo)) state.isDemo = false;
+  if (state.isDemo && !state.transactions.some(t => t.demo)) {
+    state.isDemo = false;
+    if (state.balance && state.balance.demo) state.balance = null;
+  }
   ui.selectedMonth = d.date.slice(0, 7);
   const message = editing ? '记录已更新' : (d.type === 'expense' ? `已记下这笔支出 ${M.formatYuan(cents)}` : `已记下这笔收入 ${M.formatYuan(cents)}`);
   closeModal();
@@ -1213,7 +1326,10 @@ async function deleteEntry() {
   if (!ok) return;
   state.transactions = state.transactions.filter(t => t.id !== target.id);
   state.meta.updatedAt = new Date().toISOString();
-  if (state.isDemo && !state.transactions.some(t => t.demo)) state.isDemo = false;
+  if (state.isDemo && !state.transactions.some(t => t.demo)) {
+    state.isDemo = false;
+    if (state.balance && state.balance.demo) state.balance = null;
+  }
   closeModal();
   commit();
   toast('已删除这笔记录');
@@ -1589,6 +1705,67 @@ function saveBudget() {
 }
 
 // ============================================================
+// 余额校准弹窗
+// ============================================================
+
+function openBalanceModal() {
+  const previous = state.balance;
+  const value = previous ? M.balanceInputValue(previous.amountCents) : '';
+  $('#modal-root').innerHTML = `<div class="modal-overlay" data-action="backdrop-close">
+    <div class="modal modal-balance" role="dialog" aria-modal="true" aria-labelledby="balance-modal-title">
+      <form id="balance-form" novalidate autocomplete="off">
+        <div class="modal-header">
+          <div><h2 id="balance-modal-title">校准当前余额</h2><p>输入此时此刻你实际可用的余额，作为新的计算起点。</p></div>
+          <button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭" title="关闭（Esc）">${icon('close', 19)}</button>
+        </div>
+        <div class="modal-body">
+          <div class="balance-modal-note">${icon('info', 17)}<span>校准只更改余额的起点，<b>不会删改任何历史流水，也不会影响支出统计、预算和月度结余</b>。</span></div>
+          <label for="balance-amount-input"><span class="field-label" style="margin-bottom:6px"><span>我的实际余额</span><span class="optional">所有支付账户合计，不是本月结余</span></span></label>
+          <div class="balance-amount-field"><span class="currency">¥</span><input id="balance-amount-input" type="text" inputmode="decimal" maxlength="12" value="${attr(value)}" placeholder="0.00" autocomplete="off" spellcheck="false" aria-describedby="balance-error"></div>
+          <div class="balance-error" id="balance-error" role="alert"></div>
+          <div class="balance-formula-preview" id="balance-preview">${icon('wallet', 18)}<span>校准后，当前余额将从 <b id="balance-preview-amount">${value === '' ? '—' : esc(M.formatSignedYuan(previous.amountCents))}</b> 开始；之后新记的收支会自动增减它。</span></div>
+          <p class="balance-modal-hint">例如：银行卡活期 + 微信零钱 + 支付宝余额 + 手里的现金，合计大约多少就填多少。余额可以是 0，支出大于余额时也可以记为负数。</p>
+        </div>
+        <div class="modal-footer"><div class="footer-right"><button type="button" class="btn btn-ghost" data-action="close-modal">取消</button><button type="submit" class="btn btn-primary">${previous ? '确认重新校准' : '确认校准'}</button></div></div>
+      </form>
+    </div>
+  </div>`;
+  requestAnimationFrame(() => {
+    const input = $('#balance-amount-input');
+    if (input) { input.focus(); if (value !== '') input.select(); }
+  });
+}
+
+function updateBalancePreview() {
+  const input = $('#balance-amount-input');
+  const preview = $('#balance-preview-amount');
+  if (!input || !preview) return;
+  const cents = M.parseBalanceToCents(input.value);
+  preview.textContent = cents === null ? '—' : M.formatSignedYuan(cents);
+  const box = $('#balance-preview');
+  if (box) box.classList.toggle('is-invalid', input.value.trim() !== '' && cents === null);
+}
+
+function saveBalance() {
+  const input = $('#balance-amount-input');
+  const errorEl = $('#balance-error');
+  if (!input) return;
+  const cents = M.parseBalanceToCents(input.value);
+  if (cents === null) {
+    if (errorEl) errorEl.textContent = '请输入有效的余额金额，例如 5000 或 5000.50；最多两位小数，也可以填负数。';
+    input.classList.add('has-error');
+    input.focus();
+    return;
+  }
+  const now = new Date();
+  state.balance = { amountCents: cents, date: M.todayKey(now), createdAt: now.toISOString() };
+  state.meta.updatedAt = now.toISOString();
+  closeModal();
+  commit();
+  toast(`当前余额已校准为 ${M.formatSignedYuan(cents)}`);
+}
+
+// ============================================================
 // 数据管理
 // ============================================================
 
@@ -1655,6 +1832,7 @@ async function clearDemoData() {
   });
   if (!ok) return;
   state.transactions = state.transactions.filter(t => !t.demo);
+  if (state.balance && state.balance.demo) state.balance = null;
   state.isDemo = false;
   state.meta.updatedAt = new Date().toISOString();
   commit();
@@ -1666,7 +1844,7 @@ async function clearAllData() {
   if (count === 0) { toast('当前没有流水需要清理', 'info'); return; }
   const ok = await confirmDialog({
     title: '清空所有流水？',
-    message: `将删除全部 <b>${count}</b> 笔收支记录，分类、账户和预算设置会保留。<br>此操作不可撤销，建议先导出一份备份。`,
+    message: `将删除全部 <b>${count}</b> 笔收支记录，分类、账户、预算和余额校准设置会保留。<br>此操作不可撤销，建议先导出一份备份。`,
     confirmText: '确认清空', danger: true
   });
   if (!ok) return;
@@ -1674,7 +1852,7 @@ async function clearAllData() {
   state.isDemo = false;
   state.meta.updatedAt = new Date().toISOString();
   commit();
-  toast('已清空所有流水，分类、账户和预算已保留');
+  toast('已清空所有流水，分类、账户、预算和余额校准已保留');
 }
 
 // ============================================================
@@ -1746,6 +1924,7 @@ async function handleAction(action, el, event) {
     case 'account-color': syncAccountDraft(); if (accountDraft) { accountDraft.color = el.dataset.color; showAccountError(''); updateAccountModalUi(); } break;
     case 'delete-account': await deleteAccount(el.dataset.id); break;
     case 'open-budget-modal': openBudgetModal(el.dataset.cat || null); break;
+    case 'open-balance-modal': openBalanceModal(); break;
     case 'export-json': await exportData('json'); break;
     case 'export-csv': await exportData('csv'); break;
     case 'import-json': await importData(); break;
@@ -1871,6 +2050,11 @@ document.addEventListener('input', event => {
     const err = $('#account-error'); if (err) err.textContent = '';
     target.classList.remove('has-error');
     updateAccountPreview();
+  } else if (target.id === 'balance-amount-input') {
+    target.value = sanitizeBalanceInput(target.value);
+    const err = $('#balance-error'); if (err) err.textContent = '';
+    target.classList.remove('has-error');
+    updateBalancePreview();
   } else if (target.id === 'budget-total-input' || target.classList?.contains('budget-cat-input')) {
     target.value = sanitizeBudgetInput(target.value);
     const err = $('#budget-error'); if (err) err.textContent = '';
@@ -1891,11 +2075,27 @@ function sanitizeBudgetInput(value) {
   return v;
 }
 
+function sanitizeBalanceInput(value) {
+  const raw = String(value || '').replace(/[−–—]/g, '-').replace(/[^\d.-]/g, '');
+  const negative = raw.startsWith('-');
+  let v = raw.replace(/-/g, '');
+  if (v.startsWith('.')) v = '0' + v;
+  const dot = v.indexOf('.');
+  if (dot !== -1) {
+    v = v.slice(0, dot + 1) + v.slice(dot + 1).replace(/\./g, '').slice(0, 2);
+    v = v.slice(0, dot + 3);
+  }
+  v = v.replace(/^0+(?=\d)/, '');
+  v = v.replace(/^(\d{8})\d+/, '$1');
+  if (v === '' && negative) return '-';
+  return (negative ? '-' : '') + v;
+}
+
 document.addEventListener('change', event => {
   const target = event.target;
   if (!target) return;
-  if (target.id === 'entry-account' && entryDraft) entryDraft.accountId = target.value;
-  else if (target.id === 'entry-date' && entryDraft) entryDraft.date = target.value;
+  if (target.id === 'entry-account' && entryDraft) { entryDraft.accountId = target.value; clearEntryErrorUi(null); }
+  else if (target.id === 'entry-date' && entryDraft) { entryDraft.date = target.value; if (entryDraft.error && entryDraft.errorField !== 'amount') clearEntryErrorUi(null); }
   else if (target.id === 'record-category-select') {
     ui.recordCategory = target.value;
     renderApp();
@@ -1909,6 +2109,7 @@ document.addEventListener('submit', event => {
   else if (form.id === 'category-form') { event.preventDefault(); saveCategory(); }
   else if (form.id === 'account-form') { event.preventDefault(); saveAccount(); }
   else if (form.id === 'budget-form') { event.preventDefault(); saveBudget(); }
+  else if (form.id === 'balance-form') { event.preventDefault(); saveBalance(); }
 });
 
 document.addEventListener('keydown', event => {

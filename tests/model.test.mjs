@@ -238,6 +238,135 @@ test('数据校验：拒绝被破坏的账本，规范化合法备份', () => {
   assert.throws(() => M.normalizeState(badBudget), /总预算/);
 });
 
+test('余额输入：支持 0、负数、千分位与尾随小数点，拒绝非法金额', () => {
+  assert.equal(M.parseBalanceToCents('0'), 0);
+  assert.equal(M.parseBalanceToCents('0.00'), 0);
+  assert.equal(M.parseBalanceToCents('12800'), 1280000);
+  assert.equal(M.parseBalanceToCents('12,800.5'), 1280050);
+  assert.equal(M.parseBalanceToCents('¥1234.56'), 123456);
+  assert.equal(M.parseBalanceToCents('1000.'), 100000);
+  assert.equal(M.parseBalanceToCents('-100.25'), -10025);
+  assert.equal(M.parseBalanceToCents('−100.25'), -10025);
+  assert.equal(M.parseBalanceToCents('-0'), 0);
+  assert.equal(M.parseBalanceToCents(-100.25), -10025);
+  for (const bad of ['', ' ', '-', '.', '--1', 'abc', '1.234', '1.2.3', '100000000', '--', '1万']) {
+    assert.equal(M.parseBalanceToCents(bad), null, `应拒绝余额：${JSON.stringify(bad)}`);
+  }
+  assert.equal(M.parseBalanceToCents('99999999.99'), M.MAX_AMOUNT_CENTS);
+  assert.equal(M.parseBalanceToCents('-99999999.99'), -M.MAX_AMOUNT_CENTS);
+  assert.equal(M.balanceInputValue(0), '0');
+  assert.equal(M.balanceInputValue(1280050), '12800.5');
+  assert.equal(M.balanceInputValue(-12350), '-123.5');
+  assert.equal(M.balanceInputValue(null), '');
+});
+
+test('余额校准：只统计校准后的收入与支出，旧账和补记旧账不重复影响余额', () => {
+  const s = M.createEmptyState(NOW);
+  s.onboarded = true;
+  const local = (d, hh, mm = 0) => new Date(2026, 11, d, hh, mm, 0).toISOString();
+  const tx = (id, type, cents, date, when) => ({
+    id, type, amountCents: cents, date, categoryId: type === 'expense' ? 'food' : 'salary',
+    accountId: 'wechat', note: id, demo: false, createdAt: when, updatedAt: when
+  });
+  s.transactions = [
+    tx('old', 'expense', 9900, '2026-12-10', local(10, 12)),
+    tx('earlier-today', 'expense', 3500, '2026-12-19', local(19, 9)),
+    tx('same-moment', 'expense', 700, '2026-12-19', local(19, 20, 30))
+  ];
+  s.balance = { amountCents: 500000, date: '2026-12-19', createdAt: local(19, 20, 30) };
+  let bal = M.balanceStatus(s);
+  assert.equal(bal.calibrated, true);
+  assert.equal(bal.base, 500000);
+  assert.equal(bal.current, 500000);
+  assert.equal(bal.count, 0);
+  assert.equal(bal.affecting.length, 0);
+  assert.equal(M.transactionAffectsBalance(s.transactions[0], s.balance), false);
+  assert.equal(M.transactionAffectsBalance(s.transactions[1], s.balance), false);
+  assert.equal(M.transactionAffectsBalance(s.transactions[2], s.balance), false);
+
+  s.transactions.push(
+    tx('after-expense', 'expense', 2000, '2026-12-19', local(19, 21)),
+    tx('after-income', 'income', 100000, '2026-12-19', local(19, 21, 5)),
+    tx('backdated-old', 'expense', 8800, '2026-12-18', local(19, 21, 10)),
+    tx('future-date', 'expense', 300, '2026-12-20', local(19, 21, 15))
+  );
+  bal = M.balanceStatus(s);
+  assert.equal(bal.incomeSince, 100000);
+  assert.equal(bal.expenseSince, 2300);
+  assert.equal(bal.incomeCount, 1);
+  assert.equal(bal.expenseCount, 2);
+  assert.equal(bal.netChange, 97700);
+  assert.equal(bal.current, 597700);
+  assert.equal(bal.count, 3);
+  assert.deepEqual(new Set(bal.affecting.map(t => t.id)), new Set(['after-income', 'after-expense', 'future-date']));
+  assert.ok(bal.affecting.every(t => t.id !== 'old' && t.id !== 'earlier-today' && t.id !== 'backdated-old'));
+
+  // 删除/修改校准后的记录会重新计算当前余额
+  s.transactions = s.transactions.filter(t => t.id !== 'after-expense');
+  assert.equal(M.balanceStatus(s).current, 599700);
+  s.transactions.find(t => t.id === 'after-income').amountCents = 120000;
+  assert.equal(M.balanceStatus(s).current, 619700);
+  // 历史统计不受余额校准影响
+  assert.equal(M.monthSummary(s, '2026-12').expense, 9900 + 3500 + 700 + 8800 + 300);
+});
+
+test('余额可以为 0 或负数，并在后续收支中继续计算', () => {
+  const s = M.createEmptyState(NOW);
+  s.onboarded = true;
+  const anchorTime = new Date(2026, 11, 19, 20, 30, 0).toISOString();
+  s.balance = { amountCents: 0, date: '2026-12-19', createdAt: anchorTime };
+  s.transactions.push({
+    id: 'after', type: 'expense', amountCents: 2000, date: '2026-12-19',
+    categoryId: 'food', accountId: 'wechat', note: '透支', demo: false,
+    createdAt: new Date(2026, 11, 19, 21, 0, 0).toISOString(), updatedAt: anchorTime
+  });
+  assert.equal(M.balanceStatus(s).current, -2000);
+  assert.equal(M.formatSignedYuan(-2000), '-¥20.00');
+  s.balance = { amountCents: -10000, date: '2026-12-19', createdAt: anchorTime };
+  s.transactions.push({
+    id: 'income', type: 'income', amountCents: 50000, date: '2026-12-20',
+    categoryId: 'salary', accountId: 'bank', note: '还款后余额', demo: false,
+    createdAt: new Date(2026, 11, 20, 9, 0, 0).toISOString(), updatedAt: anchorTime
+  });
+  assert.equal(M.balanceStatus(s).current, 38000);
+});
+
+test('余额校准的备份兼容与数据校验', () => {
+  const oldBackup = M.createEmptyState(NOW);
+  delete oldBackup.balance;
+  assert.equal(M.normalizeState(oldBackup).balance, null);
+
+  const s = M.createDemoState(NOW);
+  const bal = M.balanceStatus(s);
+  assert.equal(bal.calibrated, true);
+  assert.equal(bal.base, 1280000);
+  assert.equal(bal.anchor.demo, true);
+  assert.ok(bal.expenseSince > 0 && bal.current === bal.base - bal.expenseSince);
+  assert.ok(bal.affecting.every(t => t.date >= s.balance.date));
+  const restored = M.normalizeState(JSON.parse(M.buildBackup(s)));
+  assert.equal(restored.balance.amountCents, s.balance.amountCents);
+  assert.equal(restored.balance.date, s.balance.date);
+  assert.equal(restored.balance.createdAt, s.balance.createdAt);
+  assert.equal(restored.balance.demo, true);
+  assert.equal(M.balanceStatus(restored).current, bal.current);
+
+  const negatives = M.clone(s);
+  negatives.balance = { amountCents: -250000, date: '2026-12-19', createdAt: new Date().toISOString() };
+  assert.equal(M.normalizeState(negatives).balance.amountCents, -250000);
+
+  for (const patch of [
+    { amountCents: 1.5 }, { amountCents: 10000000000 }, { date: '2026-02-30' },
+    { createdAt: 'not-a-date' }, { createdAt: '' }, { amountCents: 'abc' }
+  ]) {
+    const broken = M.clone(s);
+    Object.assign(broken.balance, patch);
+    assert.throws(() => M.normalizeState(broken), /余额校准|校准余额/);
+  }
+  const arrayBalance = M.clone(s);
+  arrayBalance.balance = [];
+  assert.throws(() => M.normalizeState(arrayBalance), /余额校准/);
+});
+
 test('CSV 导出：带 BOM、正确转义逗号引号与换行', () => {
   const s = M.createEmptyState(NOW);
   s.onboarded = true;

@@ -3,7 +3,7 @@
 // 本文件是纯函数模块，不依赖 DOM，可直接用 Node.js 进行测试。
 
 export const APP_MARK = 'jianji';
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -190,6 +190,14 @@ export function amountInputValue(cents) {
   return (cents / 100).toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
 }
 
+export function balanceInputValue(cents) {
+  if (cents === null || cents === undefined) return '';
+  const n = Math.round(Number(cents));
+  if (!Number.isFinite(n)) return '';
+  if (n === 0) return '0';
+  return `${n < 0 ? '-' : ''}${amountInputValue(Math.abs(n))}`;
+}
+
 /**
  * 将用户输入的金额（元）转换为分。非法、零或超出上限时返回 null。
  */
@@ -204,6 +212,27 @@ export function parseAmountToCents(input) {
   const cents = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
   if (!Number.isSafeInteger(cents) || cents <= 0 || cents > MAX_AMOUNT_CENTS) return null;
   return cents;
+}
+
+/**
+ * 将用户输入的「实际余额」转换为分。余额可以为 0 或负数，非法或超出上限时返回 null。
+ */
+export function parseBalanceToCents(input) {
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input)) return null;
+    const rounded = Math.round(input * 100);
+    if (!Number.isSafeInteger(rounded) || Math.abs(rounded) > MAX_AMOUNT_CENTS) return null;
+    return rounded === 0 ? 0 : rounded;
+  }
+  let cleaned = String(input ?? '').trim().replace(/[,，\s]/g, '').replace(/^¥/, '').replace(/^−/, '-');
+  if (!/^-?\d{1,8}(\.\d{0,2})?$/.test(cleaned)) return null;
+  const negative = cleaned.startsWith('-');
+  if (negative) cleaned = cleaned.slice(1);
+  const [whole, frac = ''] = cleaned.split('.');
+  const cents = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+  if (!Number.isSafeInteger(cents) || cents > MAX_AMOUNT_CENTS) return null;
+  if (cents === 0) return 0;
+  return negative ? -cents : cents;
 }
 
 export function formatCompactYuan(cents) {
@@ -234,6 +263,7 @@ export function createEmptyState(now = new Date()) {
     schemaVersion: SCHEMA_VERSION,
     onboarded: false,
     isDemo: false,
+    balance: null,
     settings: { monthlyBudget: 0 },
     categories: defaultCategories(),
     accounts: defaultAccounts(),
@@ -329,12 +359,25 @@ export function normalizeState(raw) {
   if (!Number.isFinite(monthlyBudgetRaw) || monthlyBudgetRaw < 0) fail('总预算设置不正确');
   const monthlyBudget = Math.round(monthlyBudgetRaw);
 
+  let balance = null;
+  if (raw.balance !== undefined && raw.balance !== null) {
+    if (typeof raw.balance !== 'object' || Array.isArray(raw.balance)) fail('余额校准数据格式不正确');
+    const amount = Number(raw.balance.amountCents);
+    if (!Number.isSafeInteger(amount) || Math.abs(amount) > MAX_AMOUNT_CENTS) fail('校准余额的金额不正确');
+    if (!isValidDateKey(raw.balance.date)) fail('余额校准的日期不正确');
+    const created = new Date(raw.balance.createdAt);
+    if (typeof raw.balance.createdAt !== 'string' || Number.isNaN(created.getTime())) fail('余额校准的时间不正确');
+    balance = { amountCents: amount, date: raw.balance.date, createdAt: created.toISOString() };
+    if (raw.balance.demo) balance.demo = true;
+  }
+
   const nowIso = new Date().toISOString();
   return {
     app: APP_MARK,
     schemaVersion: SCHEMA_VERSION,
     onboarded: raw.onboarded !== false,
     isDemo: transactions.some(t => t.demo),
+    balance,
     settings: { monthlyBudget },
     categories,
     accounts,
@@ -468,6 +511,10 @@ export function createDemoState(now = new Date(), budget = DEFAULT_SAMPLE_BUDGET
     ...buildSampleMonth(prev.getFullYear(), prev.getMonth() + 1, now, 'prev', 'previous'),
     ...buildSampleMonth(cur.getFullYear(), cur.getMonth() + 1, now, 'cur', 'current')
   ];
+  // 示例账本：以昨天为起点的示例实际余额。今天新增的示例收支会自动增减它，用于演示余额校准。
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const anchorDate = dateKey(yesterday);
+  state.balance = { amountCents: 1280000, date: anchorDate, createdAt: localIso(anchorDate, '12:00'), demo: true };
   state.meta.updatedAt = now.toISOString();
   return state;
 }
@@ -498,6 +545,46 @@ export function sortTransactions(list) {
     if (ca !== cb) return cb - ca;
     return String(b.id).localeCompare(String(a.id));
   });
+}
+
+/**
+ * 判断某笔流水是否应计入「校准后的当前余额」。
+ * - 校准日之后发生的收支一定计入；
+ * - 校准当天只计入校准时刻之后新记的收支，避免把校准前已有的记录重复计算；
+ * - 更早日期的补记旧账不会影响已经校准的当前余额。
+ */
+export function transactionAffectsBalance(tx, anchor) {
+  if (!anchor) return false;
+  if (tx.date > anchor.date) return true;
+  if (tx.date < anchor.date) return false;
+  const anchorTime = new Date(anchor.createdAt).getTime();
+  const txTime = new Date(tx.createdAt).getTime();
+  return Number.isFinite(txTime) && txTime > anchorTime;
+}
+
+export function balanceStatus(state) {
+  const anchor = state.balance || null;
+  if (!anchor) {
+    return {
+      calibrated: false, anchor: null, base: 0, current: null, netChange: 0,
+      incomeSince: 0, expenseSince: 0, incomeCount: 0, expenseCount: 0, count: 0, affecting: []
+    };
+  }
+  const affecting = sortTransactions(state.transactions.filter(t => transactionAffectsBalance(t, anchor)));
+  let incomeSince = 0;
+  let expenseSince = 0;
+  let incomeCount = 0;
+  let expenseCount = 0;
+  for (const t of affecting) {
+    if (t.type === 'income') { incomeSince += t.amountCents; incomeCount += 1; }
+    else { expenseSince += t.amountCents; expenseCount += 1; }
+  }
+  const netChange = incomeSince - expenseSince;
+  return {
+    calibrated: true, anchor, base: anchor.amountCents, current: anchor.amountCents + netChange,
+    netChange, incomeSince, expenseSince, incomeCount, expenseCount,
+    count: incomeCount + expenseCount, affecting
+  };
 }
 
 export function transactionsInMonth(state, monthKey) {

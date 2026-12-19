@@ -230,10 +230,17 @@ button:disabled { cursor: not-allowed; }
 .hero-int { font-size: 48px; font-weight: 650; }
 .hero-dec { font-size: 29px; font-weight: 500; opacity: .82; }
 .hero-sub { position: relative; z-index: 1; margin-top: 5px; font-size: 12px; color: rgba(255, 255, 255, .68); letter-spacing: .01em; }
-.hero-metrics { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; padding-top: 13px; margin-top: auto; border-top: 1px solid rgba(255, 255, 255, .14); }
+.hero-metrics { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; padding-top: 13px; margin-top: auto; border-top: 1px solid rgba(255, 255, 255, .14); }
 .hero-metric { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .hero-metric span { font-size: 11.5px; color: rgba(255, 255, 255, .63); }
-.hero-metric strong { font-family: var(--num); font-size: 17.5px; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hero-metric strong { font-family: var(--num); font-size: 17.5px; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.hero-metric-balance { border: 0; padding: 0; margin: 0; background: transparent; color: inherit; font: inherit; text-align: left; align-items: flex-start; cursor: pointer; border-radius: 6px; transition: color .15s ease; }
+.hero-metric-balance span { display: inline-flex; align-items: center; gap: 3px; transition: color .15s ease; }
+.hero-metric-balance span .icon { opacity: .72; }
+.hero-metric-balance:hover span { color: rgba(255, 255, 255, .9); }
+.hero-metric-balance:hover strong { color: #E4F6EB; }
+.hero-metric-balance:focus-visible { outline: 2px solid rgba(255, 255, 255, .82); outline-offset: 4px; }
+.hero-metric-balance.is-uncalibrated strong { font-family: var(--font); font-size: 15px; font-weight: 600; letter-spacing: 0; color: #C9E8D5; }
 
 .budget-glance { display: flex; flex-direction: column; padding: 21px 22px 17px; min-height: 234px; }
 .glance-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
@@ -482,6 +489,46 @@ button:disabled { cursor: not-allowed; }
 .unallocated-chip { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px dashed #CBD7CC; background: transparent; color: #677A6E; font-size: 11.5px; }
 .unallocated-chip:hover { background: var(--accent-wash); border-color: #9FC4AE; color: var(--accent-dark); }
 
+/* ---------- 余额 ---------- */
+.balance-hero { padding: 23px 26px 21px; }
+.balance-hero:not(.is-empty) { background: linear-gradient(135deg, #FFFFFF 0%, #F9FBF8 58%, #EDF6EF 100%); }
+.balance-hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 17px; }
+.balance-total { margin-top: 3px; font-family: var(--num); font-size: 39px; line-height: 1.25; font-weight: 700; letter-spacing: -.025em; color: #1F3B2D; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.balance-hero.is-negative .balance-total { color: var(--danger); }
+.balance-updated { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+.balance-updated .icon { color: var(--accent); }
+.balance-equation { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1.08fr); align-items: stretch; gap: 7px; padding: 13px 14px; border-radius: 16px; background: rgba(244, 248, 243, .88); border: 1px solid #E7EEE6; }
+.balance-term { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 7px 8px; border-radius: 11px; }
+.balance-term span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.balance-term strong { font-family: var(--num); font-size: 19px; line-height: 1.35; font-weight: 700; color: #2A4133; letter-spacing: -.015em; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.balance-term em { font-style: normal; font-size: 10.5px; color: #89988F; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.balance-term strong.amount-income { color: var(--income); }
+.balance-term strong.amount-expense { color: var(--expense); }
+.balance-term strong.is-negative { color: var(--danger); }
+.balance-op { align-self: center; font-family: var(--num); font-size: 18px; font-weight: 500; color: #9BA99F; padding: 0 1px; }
+.balance-result { background: #E7F3EC; border: 1px solid #D2E6DA; }
+.balance-result strong { color: var(--accent-dark); }
+.balance-result strong.is-negative { color: var(--danger); }
+.balance-result em { color: #5D8972; }
+.balance-tip { display: flex; align-items: flex-start; gap: 7px; margin-top: 13px; padding: 10px 12px; border-radius: 12px; background: #F7FAF6; border: 1px solid #EDF2EC; color: #687B6F; font-size: 11.5px; line-height: 1.65; }
+.balance-tip .icon { color: #7D9B89; margin-top: 2px; }
+.balance-hero.is-empty { display: flex; align-items: center; gap: 20px; padding: 26px 28px; background: linear-gradient(120deg, #FFFFFF 0%, #F8FBF7 60%, #EFF6EF 100%); overflow: hidden; position: relative; }
+.balance-empty-art { width: 66px; height: 66px; flex: 0 0 auto; border-radius: 21px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent); }
+.balance-empty-copy { flex: 1; min-width: 0; }
+.balance-empty-copy .eyebrow { display: block; margin-bottom: 3px; }
+.balance-empty-copy h2 { font-size: 20px; font-weight: 700; color: #263C2F; letter-spacing: -.01em; margin-bottom: 5px; }
+.balance-empty-copy p { max-width: 575px; font-size: 12.5px; color: var(--muted); line-height: 1.75; }
+.balance-guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.balance-guide { position: relative; padding: 19px 20px 18px; min-height: 182px; overflow: hidden; }
+.guide-step { position: absolute; right: 16px; top: 12px; font-family: var(--num); font-size: 30px; font-weight: 700; letter-spacing: -.03em; line-height: 1; color: #EDF2EC; pointer-events: none; }
+.balance-guide-icon { display: inline-flex; align-items: center; justify-content: center; width: 43px; height: 43px; border-radius: 14px; background: var(--tint-bg, var(--accent-wash)); color: var(--tint, var(--accent)); margin-bottom: 12px; }
+.tint-wallet { --tint: #2F7D5D; --tint-bg: #E4F1E9; }
+.tint-income { --tint: #B07E2D; --tint-bg: #FAF0DC; }
+.balance-guide h3 { position: relative; font-size: 15px; font-weight: 700; color: #2B4033; margin-bottom: 6px; }
+.balance-guide p { position: relative; font-size: 12px; line-height: 1.75; color: var(--muted); }
+.balance-tx-card { padding-bottom: 9px; }
+.balance-list-more { text-align: center; font-size: 11.5px; color: var(--muted); padding: 9px 0 4px; border-top: 1px solid #EFF3ED; }
+
 /* ---------- 设置 ---------- */
 .settings-tabs { margin-top: -7px; margin-bottom: 18px; }
 .settings-tabs > button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 34px; padding: 0 17px; white-space: nowrap; }
@@ -639,6 +686,24 @@ button:disabled { cursor: not-allowed; }
 .budget-sum { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; font-size: 11.5px; color: var(--muted); }
 .budget-sum.is-over { color: #B2673F; }
 .budget-error { min-height: 17px; padding-top: 6px; font-size: 11.5px; color: var(--danger); }
+
+/* 余额校准弹窗 */
+.modal-balance { width: min(550px, calc(100vw - 40px)); }
+.balance-modal-note { display: flex; align-items: flex-start; gap: 8px; padding: 11px 12px; margin-bottom: 15px; border-radius: 12px; background: var(--accent-wash); color: #456455; font-size: 12px; line-height: 1.65; }
+.balance-modal-note .icon { color: var(--accent); margin-top: 2px; }
+.balance-modal-note b { color: #2D5944; font-weight: 600; }
+.balance-amount-field { display: flex; align-items: center; gap: 7px; height: 62px; padding: 0 16px; border: 1.5px solid #D6E3D7; border-radius: 15px; background: #fff; transition: border-color .16s ease, box-shadow .16s ease; }
+.balance-amount-field:focus-within { border-color: #71A98E; box-shadow: 0 0 0 4px rgba(47, 125, 93, .09); }
+.balance-amount-field:has(input.has-error) { border-color: #DB8D82; box-shadow: 0 0 0 4px rgba(198, 83, 73, .08); }
+.balance-amount-field .currency { font-family: var(--num); font-size: 27px; font-weight: 500; color: #667C6F; margin-top: 3px; }
+.balance-amount-field input { flex: 1; min-width: 0; height: 52px; padding: 0; border: 0; outline: none; background: transparent; font-family: var(--num); font-size: 34px; font-weight: 700; letter-spacing: -.02em; color: #1F3729; font-variant-numeric: tabular-nums; }
+.balance-amount-field input::placeholder { color: #C6D2C9; font-weight: 500; }
+.balance-error { min-height: 21px; padding-top: 6px; font-size: 11.5px; color: var(--danger); line-height: 1.4; }
+.balance-formula-preview { display: flex; align-items: center; gap: 8px; padding: 11px 12px; border-radius: 12px; background: #F7FAF6; border: 1px solid #E8EFE7; color: #587063; font-size: 12.5px; line-height: 1.65; }
+.balance-formula-preview .icon { color: var(--accent); }
+.balance-formula-preview b { font-family: var(--num); font-size: 14px; font-weight: 700; color: #245F47; }
+.balance-formula-preview.is-invalid b { color: var(--muted); }
+.balance-modal-hint { margin-top: 11px; font-size: 11.5px; color: var(--muted); line-height: 1.7; }
 
 /* 确认弹窗 */
 .confirm-overlay { z-index: 300; }
