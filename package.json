@@ -1,0 +1,23 @@
+{
+  "name": "jianji-life-ledger",
+  "productName": "简记",
+  "version": "1.0.0",
+  "description": "简记 · 一款简约、离线、数据只存本机的生活记账桌面应用",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "private": true,
+  "author": "简记",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/model.test.mjs",
+    "test:ui": "node tests/ui-smoke.mjs",
+    "test:recovery": "node tests/recovery.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "39.8.10",
+    "playwright-core": "1.66.1"
+  }
+}
