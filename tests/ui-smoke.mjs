@@ -72,6 +72,26 @@ async function confirmDialog(page, accept = true) {
   await page.locator('.confirm-modal').waitFor({ state: 'detached' });
 }
 
+async function watchModalAnimation(page) {
+  // 等待首次打开时的入场动画播完，再记录之后是否还有重复动画或 DOM 被替换。
+  await page.waitForTimeout(280);
+  await page.evaluate(() => {
+    const modal = document.querySelector('#modal-root .modal');
+    window.__modalAnimations = 0;
+    window.__modalInstance = modal;
+    modal.addEventListener('animationstart', () => { window.__modalAnimations += 1; });
+  });
+}
+
+async function expectModalNotRecreated(page, label) {
+  const state = await page.evaluate(() => ({
+    animations: window.__modalAnimations,
+    sameInstance: window.__modalInstance === document.querySelector('#modal-root .modal')
+  }));
+  assert.equal(state.animations, 0, `${label}：不应重新播放入场动画`);
+  assert.equal(state.sameInstance, true, `${label}：应保持同一个弹窗 DOM`);
+}
+
 async function addExpense(page, { amount, category, note, account }) {
   await page.locator('[data-action="open-entry"]').first().click();
   await page.locator('.entry-modal').waitFor({ state: 'visible' });
@@ -124,6 +144,18 @@ try {
   await page.locator('.btn-add').click();
   await page.locator('.entry-modal').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#entry-title').innerText(), '记一笔');
+  await watchModalAnimation(page);
+  // 在同一个弹窗内反复切换收支类型、分类、校验状态，不应重建弹窗或重新播放动画
+  await page.locator('[data-action="entry-type"][data-type="income"]').click();
+  assert.match(await text(page, '#entry-subtitle'), /记下这笔收入/);
+  assert.equal(await page.locator('.category-option[aria-pressed="true"]').getAttribute('data-id'), 'salary');
+  assert.equal(await page.locator('[data-action="entry-type"][data-type="income"]').getAttribute('aria-pressed'), 'true');
+  await page.locator('[data-action="entry-type"][data-type="expense"]').click();
+  assert.match(await text(page, '#entry-subtitle'), /记下这笔开销/);
+  assert.equal(await page.locator('.category-option[aria-pressed="true"]').getAttribute('data-id'), 'food');
+  await page.locator('[data-action="entry-category"][data-id="transport"]').click();
+  assert.equal(await page.locator('.category-option[aria-pressed="true"]').getAttribute('data-id'), 'transport');
+  await page.locator('[data-action="entry-category"][data-id="food"]').click();
   await page.locator('#entry-form button[type="submit"]').click();
   assert.match(await text(page, '#entry-error'), /请输入大于 0 的金额/);
   assert.equal(await page.locator('.amount-field').evaluate(el => el.classList.contains('has-error')), true);
@@ -140,6 +172,7 @@ try {
   assert.equal(await page.locator('#entry-account').inputValue(), 'wechat');
   await page.locator('#entry-note').fill('午餐 · 和同事吃面');
   assert.equal(await text(page, '#note-count'), '10/60');
+  await expectModalNotRecreated(page, '记一笔弹窗的切换与校验');
   await page.locator('#entry-note').press('Enter');
   await page.locator('.entry-modal').waitFor({ state: 'detached' });
   let saved = await waitState(dataDir, s => s.transactions.length === 1, '保存第一笔支出');
@@ -158,7 +191,7 @@ try {
   assert.match(hero1, /-¥28\.56/);
   assert.match(await text(page, '.budget-glance'), /¥4,971\.44/);
   assert.match(await text(page, '.recent-list .tx-row'), /餐饮.*午餐 · 和同事吃面.*-¥28\.56/);
-  step('记一笔：金额校验与清洗、分类账户、日期、备注、保存与概览刷新');
+  step('记一笔：切换收支/分类/校验均在原弹窗内完成，无重建无闪动；金额清洗、备注、保存正确');
 
   // Ctrl+N 新增一笔收入
   await page.keyboard.press('Control+n');
@@ -359,15 +392,23 @@ try {
   await page.locator('.settings-card-head [data-action="open-category-modal"]').click();
   await page.locator('#cat-modal-title').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#cat-modal-title').innerText(), '新建分类');
+  await watchModalAnimation(page);
   await page.locator('#category-form button[type="submit"]').click();
   assert.match(await text(page, '#cat-error'), /请填写分类名称/);
+  await page.locator('[data-action="category-modal-type"][data-type="income"]').click();
+  assert.equal(await text(page, '#cat-preview-sub'), '收入分类');
+  assert.equal(await page.locator('[data-action="category-modal-type"][data-type="income"]').getAttribute('aria-pressed'), 'true');
+  await page.locator('[data-action="category-modal-type"][data-type="expense"]').click();
+  assert.equal(await text(page, '#cat-preview-sub'), '支出分类');
   await page.locator('#cat-name').fill('咖啡茶饮');
   assert.equal(await text(page, '#cat-preview-name'), '咖啡茶饮');
   await page.locator('[data-action="category-icon"][data-icon="coffee"]').click();
   assert.equal(await page.locator('#cat-name').inputValue(), '咖啡茶饮');
+  assert.equal(await page.locator('[data-action="category-icon"][data-icon="coffee"]').getAttribute('aria-pressed'), 'true');
   await page.locator('[data-action="category-color"][data-color="#8B70C7"]').click();
   assert.equal(await page.locator('#cat-name').inputValue(), '咖啡茶饮');
-  assert.equal(await page.locator('#cat-preview-icon').getAttribute('style'), '--cat-color:#8B70C7');
+  assert.equal((await page.locator('#cat-preview-icon').evaluate(el => el.style.getPropertyValue('--cat-color'))).toLowerCase(), '#8b70c7');
+  await expectModalNotRecreated(page, '分类弹窗的类型/图标/颜色切换与校验');
   await page.locator('#category-form button[type="submit"]').click();
   await page.locator('#cat-name').waitFor({ state: 'detached' });
   saved = await waitState(dataDir, s => s.categories.some(c => c.name === '咖啡茶饮'), '创建自定义分类');
@@ -378,7 +419,7 @@ try {
   assert.match(await text(page, '.toast'), /已创建分类「咖啡茶饮」/);
   assert.equal(await page.locator('.category-item').count(), 11);
   assert.match(await text(page, '.category-item:has-text("咖啡茶饮")'), /咖啡茶饮.*支出分类 · 未设预算 · 0 笔记录/);
-  step('分类管理：新建自定义分类，名称、图标、颜色可选择并保存');
+  step('分类管理：类型、图标、颜色切换均原地更新无闪动，新建自定义分类并保存');
 
   // 用新建分类记一笔支出
   await addExpense(page, { amount: '18', category: customCat.id, note: '手冲耶加雪菲' });
@@ -431,11 +472,16 @@ try {
   assert.match(await text(page, '.account-item:has-text("微信支付")'), /2 笔记录/);
   await page.locator('.settings-card-head [data-action="open-account-modal"]').click();
   await page.locator('#account-name').waitFor({ state: 'visible' });
+  await watchModalAnimation(page);
+  await page.locator('#account-form button[type="submit"]').click();
+  assert.match(await text(page, '#account-error'), /请填写账户名称/);
   await page.locator('#account-name').fill('招商银行信用卡');
   assert.equal(await text(page, '#account-preview-name'), '招商银行信用卡');
   assert.equal(await text(page, '#account-preview-avatar'), '招');
   await page.locator('[data-action="account-color"][data-color="#4A86CE"]').click();
   assert.equal(await page.locator('#account-name').inputValue(), '招商银行信用卡');
+  assert.equal((await page.locator('#account-preview-avatar').evaluate(el => el.style.getPropertyValue('--account-color'))).toLowerCase(), '#4a86ce');
+  await expectModalNotRecreated(page, '账户弹窗的颜色切换与校验');
   await page.locator('#account-form button[type="submit"]').click();
   await page.locator('#account-name').waitFor({ state: 'detached' });
   saved = await waitState(dataDir, s => s.accounts.some(a => a.name === '招商银行信用卡'), '创建自定义账户');

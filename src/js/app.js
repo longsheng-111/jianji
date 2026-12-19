@@ -1035,14 +1035,13 @@ function renderEntryModal() {
   const cats = d.type === 'expense' ? M.expenseCategories(state) : M.incomeCategories(state);
   if (!cats.some(c => c.id === d.categoryId) && cats[0]) d.categoryId = cats[0].id;
   if (!state.accounts.some(a => a.id === d.accountId) && state.accounts[0]) d.accountId = state.accounts[0].id;
-  const categoryOptions = cats.map(c => `<button type="button" class="category-option" data-action="entry-category" data-id="${attr(c.id)}" aria-pressed="${d.categoryId === c.id}" style="--cat-color:${attr(c.color)}"><span class="cat-icon">${icon(c.icon, 19)}</span><span class="cat-name">${esc(c.name)}</span></button>`).join('');
   const accountOptions = state.accounts.map(a => `<option value="${attr(a.id)}" ${a.id === d.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
   const root = $('#modal-root');
   root.innerHTML = `<div class="modal-overlay" data-action="backdrop-close">
     <div class="modal entry-modal" role="dialog" aria-modal="true" aria-labelledby="entry-title">
       <form id="entry-form" novalidate autocomplete="off">
         <div class="modal-header">
-          <div><h2 id="entry-title">${editing ? '编辑这笔记录' : '记一笔'}</h2><p>${d.type === 'expense' ? '记下这笔开销，清楚知道钱花在了哪里。' : '记下这笔收入，让这个月的结余更准确。'}</p></div>
+          <div><h2 id="entry-title">${editing ? '编辑这笔记录' : '记一笔'}</h2><p id="entry-subtitle">${d.type === 'expense' ? '记下这笔开销，清楚知道钱花在了哪里。' : '记下这笔收入，让这个月的结余更准确。'}</p></div>
           <button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭" title="关闭（Esc）">${icon('close', 19)}</button>
         </div>
         <div class="modal-body">
@@ -1059,8 +1058,8 @@ function renderEntryModal() {
           </label>
           <div class="entry-error" id="entry-error" role="alert">${d.error ? esc(d.error) : ''}</div>
           <div class="form-section" style="margin-top:3px">
-            <div class="form-label"><span>选择分类 *</span><span>${d.type === 'expense' ? '这笔钱花在了哪里？' : '这笔钱从哪里来？'}</span></div>
-            <div class="category-picker" role="group" aria-label="选择分类">${categoryOptions}</div>
+            <div class="form-label"><span>选择分类 *</span><span id="entry-category-hint">${d.type === 'expense' ? '这笔钱花在了哪里？' : '这笔钱从哪里来？'}</span></div>
+            <div class="category-picker" id="entry-category-picker" role="group" aria-label="选择分类">${entryCategoryOptionsHTML(d, cats)}</div>
           </div>
           <div class="form-grid-2">
             <label class="field"><span class="field-label">日期 *</span><span class="date-input-wrap"><input id="entry-date" type="date" value="${attr(d.date)}" min="2000-01-01" max="${M.todayKey()}" aria-label="日期"></span></label>
@@ -1083,14 +1082,35 @@ function renderEntryModal() {
   </div>`;
 }
 
+function entryCategoryOptionsHTML(draft, cats) {
+  return cats.map(c => `<button type="button" class="category-option" data-action="entry-category" data-id="${attr(c.id)}" aria-pressed="${draft.categoryId === c.id}" style="--cat-color:${attr(c.color)}"><span class="cat-icon">${icon(c.icon, 19)}</span><span class="cat-name">${esc(c.name)}</span></button>`).join('');
+}
+
 function entrySetType(type) {
   if (!entryDraft || entryDraft.type === type) return;
-  entryDraft.type = type;
+  const d = entryDraft;
+  d.type = type;
   const cats = type === 'expense' ? M.expenseCategories(state) : M.incomeCategories(state);
-  if (!cats.some(c => c.id === entryDraft.categoryId)) entryDraft.categoryId = cats[0]?.id || '';
-  entryDraft.error = '';
-  entryDraft.errorField = '';
-  renderEntryModal();
+  if (!cats.some(c => c.id === d.categoryId)) d.categoryId = cats[0]?.id || '';
+  clearEntryErrorUi(null);
+  // 只更新与原弹窗有关的部分，不重建 DOM，因此不会重新播放入场动画，也不会丢失输入焦点。
+  const root = $('#modal-root');
+  $$('[data-action="entry-type"]', root).forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.type === type)));
+  const subtitle = $('#entry-subtitle');
+  if (subtitle) subtitle.textContent = type === 'expense' ? '记下这笔开销，清楚知道钱花在了哪里。' : '记下这笔收入，让这个月的结余更准确。';
+  const hint = $('#entry-category-hint');
+  if (hint) hint.textContent = type === 'expense' ? '这笔钱花在了哪里？' : '这笔钱从哪里来？';
+  const picker = $('#entry-category-picker');
+  if (picker) picker.innerHTML = entryCategoryOptionsHTML(d, cats);
+}
+
+function selectEntryCategory(id) {
+  if (!entryDraft) return;
+  entryDraft.categoryId = id;
+  clearEntryErrorUi(null);
+  $$('#entry-category-picker .category-option').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.id === id));
+  });
 }
 
 function sanitizeAmountInput(input) {
@@ -1113,7 +1133,18 @@ function clearEntryErrorUi(input) {
   entryDraft.errorField = '';
   const err = $('#entry-error');
   if (err) err.textContent = '';
-  if (input) input.closest('.amount-field')?.classList.remove('has-error');
+  const amountField = input ? input.closest('.amount-field') : $('.entry-modal .amount-field');
+  if (amountField) amountField.classList.remove('has-error');
+}
+
+function showEntryError(message, field = '') {
+  if (!entryDraft) return;
+  entryDraft.error = message;
+  entryDraft.errorField = field;
+  const err = $('#entry-error');
+  if (err) err.textContent = message;
+  const amountField = $('.entry-modal .amount-field');
+  if (amountField) amountField.classList.toggle('has-error', field === 'amount');
 }
 
 function saveEntry() {
@@ -1121,36 +1152,29 @@ function saveEntry() {
   const d = entryDraft;
   const cents = M.parseAmountToCents(d.amount);
   if (!cents) {
-    d.error = '请输入大于 0 的金额，最多保留两位小数。';
-    d.errorField = 'amount';
-    renderEntryModal();
-    requestAnimationFrame(() => $('#entry-amount')?.focus());
+    showEntryError('请输入大于 0 的金额，最多保留两位小数。', 'amount');
+    $('#entry-amount')?.focus();
     return;
   }
   const cat = M.categoryById(state, d.categoryId);
   if (!cat || cat.type !== d.type) {
-    d.error = '请选择一个分类。';
-    d.errorField = '';
-    renderEntryModal();
+    showEntryError('请选择一个分类。');
     return;
   }
   if (!M.isValidDateKey(d.date)) {
-    d.error = '请选择一个有效的日期。';
-    d.errorField = '';
-    renderEntryModal();
+    showEntryError('请选择一个有效的日期。');
+    $('#entry-date')?.focus();
     return;
   }
   if (d.date > M.todayKey()) {
-    d.error = '日期不能晚于今天，请选择今天或之前的日期。';
-    d.errorField = '';
-    renderEntryModal();
+    showEntryError('日期不能晚于今天，请选择今天或之前的日期。');
+    $('#entry-date')?.focus();
     return;
   }
   const account = M.accountById(state, d.accountId);
   if (!account) {
-    d.error = '请选择支付账户。';
-    d.errorField = '';
-    renderEntryModal();
+    showEntryError('请选择支付账户。');
+    $('#entry-account')?.focus();
     return;
   }
   const iso = new Date().toISOString();
@@ -1229,6 +1253,36 @@ function updateCategoryPreview() {
   if (sub) sub.textContent = categoryDraft.type === 'expense' ? '支出分类' : '收入分类';
 }
 
+function showCategoryError(message) {
+  if (!categoryDraft) return;
+  categoryDraft.error = message || '';
+  const err = $('#cat-error');
+  if (err) err.textContent = categoryDraft.error;
+  const input = $('#cat-name');
+  if (input) {
+    input.classList.toggle('has-error', Boolean(categoryDraft.error));
+    if (categoryDraft.error) input.focus();
+  }
+}
+
+function updateCategoryModalUi() {
+  if (!categoryDraft) return;
+  const d = categoryDraft;
+  const root = $('#modal-root');
+  const iconHost = $('#cat-preview-icon');
+  if (iconHost) {
+    iconHost.style.setProperty('--cat-color', d.color);
+    iconHost.innerHTML = icon(d.icon, 23);
+  }
+  const nameEl = $('#cat-preview-name');
+  if (nameEl) nameEl.textContent = d.name.trim() || '分类名称';
+  const sub = $('#cat-preview-sub');
+  if (sub) sub.textContent = d.type === 'expense' ? '支出分类' : '收入分类';
+  $$('[data-action="category-modal-type"]', root).forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.type === d.type)));
+  $$('[data-action="category-icon"]', root).forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.icon === d.icon)));
+  $$('[data-action="category-color"]', root).forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.color.toLowerCase() === String(d.color).toLowerCase())));
+}
+
 function renderCategoryModal() {
   if (!categoryDraft) return;
   const d = categoryDraft;
@@ -1265,9 +1319,7 @@ function saveCategory() {
   if (!error && !M.CATEGORY_ICONS.includes(d.icon)) error = '请选择一个图标。';
   if (!error && !M.COLOR_PALETTE.some(c => c.value.toLowerCase() === String(d.color).toLowerCase())) error = '请选择一个颜色。';
   if (error) {
-    d.error = error;
-    renderCategoryModal();
-    requestAnimationFrame(() => $('#cat-name')?.focus());
+    showCategoryError(error);
     return;
   }
   d.error = '';
@@ -1339,6 +1391,31 @@ function updateAccountPreview() {
   if (av) av.textContent = accountDraft.name.trim().slice(0, 1) || '账';
 }
 
+function showAccountError(message) {
+  if (!accountDraft) return;
+  accountDraft.error = message || '';
+  const err = $('#account-error');
+  if (err) err.textContent = accountDraft.error;
+  const input = $('#account-name');
+  if (input) {
+    input.classList.toggle('has-error', Boolean(accountDraft.error));
+    if (accountDraft.error) input.focus();
+  }
+}
+
+function updateAccountModalUi() {
+  if (!accountDraft) return;
+  const d = accountDraft;
+  const av = $('#account-preview-avatar');
+  if (av) {
+    av.style.setProperty('--account-color', d.color);
+    av.textContent = d.name.trim().slice(0, 1) || '账';
+  }
+  const nameEl = $('#account-preview-name');
+  if (nameEl) nameEl.textContent = d.name.trim() || '账户名称';
+  $$('#modal-root [data-action="account-color"]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.color.toLowerCase() === String(d.color).toLowerCase())));
+}
+
 function renderAccountModal() {
   if (!accountDraft) return;
   const d = accountDraft;
@@ -1370,9 +1447,7 @@ function saveAccount() {
   else if (state.accounts.some(a => a.id !== d.id && a.name === name)) error = `已经有一个名为「${name}」的账户了。`;
   if (!error && !M.COLOR_PALETTE.some(c => c.value.toLowerCase() === String(d.color).toLowerCase())) error = '请选择一个颜色。';
   if (error) {
-    d.error = error;
-    renderAccountModal();
-    requestAnimationFrame(() => $('#account-name')?.focus());
+    showAccountError(error);
     return;
   }
   d.error = '';
@@ -1615,7 +1690,7 @@ async function handleAction(action, el, event) {
     case 'close-modal': closeModal(); break;
     case 'backdrop-close': if (event.target === el) closeModal(); break;
     case 'entry-type': entrySetType(el.dataset.type); break;
-    case 'entry-category': if (entryDraft) { entryDraft.categoryId = el.dataset.id; entryDraft.error = ''; entryDraft.errorField = ''; renderEntryModal(); } break;
+    case 'entry-category': selectEntryCategory(el.dataset.id); break;
     case 'delete-entry': await deleteEntry(); break;
     case 'prev-month': changeMonth(-1); break;
     case 'next-month': changeMonth(1); break;
@@ -1659,16 +1734,16 @@ async function handleAction(action, el, event) {
         categoryDraft.type = el.dataset.type;
         if (categoryDraft.type === 'income') { categoryDraft.icon = 'wallet'; categoryDraft.color = '#3F9874'; }
         else { categoryDraft.icon = 'utensils'; categoryDraft.color = '#DE7359'; }
-        categoryDraft.error = '';
-        renderCategoryModal();
+        showCategoryError('');
+        updateCategoryModalUi();
       }
       break;
     }
-    case 'category-icon': syncCategoryDraft(); if (categoryDraft) { categoryDraft.icon = el.dataset.icon; categoryDraft.error = ''; renderCategoryModal(); } break;
-    case 'category-color': syncCategoryDraft(); if (categoryDraft) { categoryDraft.color = el.dataset.color; categoryDraft.error = ''; renderCategoryModal(); } break;
+    case 'category-icon': syncCategoryDraft(); if (categoryDraft) { categoryDraft.icon = el.dataset.icon; showCategoryError(''); updateCategoryModalUi(); } break;
+    case 'category-color': syncCategoryDraft(); if (categoryDraft) { categoryDraft.color = el.dataset.color; showCategoryError(''); updateCategoryModalUi(); } break;
     case 'delete-category': await deleteCategory(el.dataset.id); break;
     case 'open-account-modal': openAccountModal(el.dataset.id || null); break;
-    case 'account-color': syncAccountDraft(); if (accountDraft) { accountDraft.color = el.dataset.color; accountDraft.error = ''; renderAccountModal(); } break;
+    case 'account-color': syncAccountDraft(); if (accountDraft) { accountDraft.color = el.dataset.color; showAccountError(''); updateAccountModalUi(); } break;
     case 'delete-account': await deleteAccount(el.dataset.id); break;
     case 'open-budget-modal': openBudgetModal(el.dataset.cat || null); break;
     case 'export-json': await exportData('json'); break;
